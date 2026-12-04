@@ -34,14 +34,26 @@ function parse(source: string, dialect: 'mermaid' | 'plantuml' | 'generic'): Seq
     const { text, line } = lines[index];
     if (/^sequenceDiagram$/i.test(text)) continue;
     if (/^autonumber\b/i.test(text)) { auto = true; continue; }
+    if (/^(?:box\b.*|end\s+box|destroy\s+.+|\|\|\|.*|\.\.\.)$/i.test(text)) continue;
+    const delay = /^\.\.\.\s*(.+?)\s*\.\.\.$/.exec(text);
+    if (delay) { current().push({ kind: 'divider', label: delay[1] }); continue; }
+    if (/^title$/i.test(text)) {
+      const body: string[] = [];
+      while (++index < lines.length && !/^end\s+title$/i.test(lines[index].text)) body.push(lines[index].text);
+      if (index === lines.length) throw new DiagramSyntaxError('标题缺少 end title。', line);
+      title = body.join('\n');
+      continue;
+    }
     const caption = /^title\s*:?[ \t]*(.+)$/i.exec(text);
     if (caption) { title = unquote(caption[1]); continue; }
-    const declaration = /^(participant|actor|database)\s+(.+?)(?:\s+as\s+(.+))?$/i.exec(text);
+    const declaration = /^(participant|actor|database|boundary|control|entity|collections|queue)\s+(.+?)(?:\s+as\s+(.+))?$/i.exec(text);
     if (declaration) {
+      const rawKind = declaration[1].toLowerCase();
+      const kind: Participant['kind'] = rawKind === 'actor' ? 'actor' : rawKind === 'database' || rawKind === 'queue' ? 'database' : 'participant';
       const first = participantId(declaration[2]);
       const other = declaration[3] ? participantId(declaration[3]) : undefined;
       const plantAlias = dialect === 'plantuml' || declaration[2].startsWith('"');
-      add(other && plantAlias ? other : first, other && !plantAlias ? other : first, declaration[1].toLowerCase() as Participant['kind']);
+      add(other && plantAlias ? other : first, other && !plantAlias ? other : first, kind);
       continue;
     }
     const begin = /^(loop|alt|opt|par|group|critical|break)(?:\s+(.*))?$/i.exec(text);
@@ -108,16 +120,18 @@ function parse(source: string, dialect: 'mermaid' | 'plantuml' | 'generic'): Seq
 interface Placed { item: Item; y: number; height: number; depth: number; divider?: string }
 
 const engine: DiagramEngine<SequenceIR> = {
-  type: 'sequence', version: '1', parse,
+  type: 'sequence', version: '2', parse,
   render({ title, participants, items, auto }) {
     const svg = new Svg();
     const locate = new Map<string, Rect>();
     let margin = 40;
     let interval = 146;
+    const messageLabel = (label: string, num?: number) => (auto && num !== undefined ? `${num}. ` : '') + label;
+    let inspectIndex = 0;
     function inspect(input: Item[]): void {
       for (const item of input) {
         if (item.kind === 'note' && item.side !== 'over') margin = Math.max(margin, measureText(item.text, 13, false, 185).width + 22);
-        if (item.kind === 'message') interval = Math.max(interval, measureText(item.label, 13, false, 200).width + 36);
+        if (item.kind === 'message') interval = Math.max(interval, measureText(messageLabel(item.label, ++inspectIndex), 13, false, 200).width + 36);
         if (item.kind === 'fragment') item.sections.forEach((section) => inspect(section.items));
       }
     }
@@ -135,6 +149,7 @@ const engine: DiagramEngine<SequenceIR> = {
     const x = (id: string): number => { const box = locate.get(id)!; return box.x + box.width / 2; };
     const positions: Placed[] = [];
     let cursor = top + cardHeight + 16;
+    let arrangeIndex = 0;
     function arrange(input: Item[], depth: number): void {
       for (const item of input) {
         const y = cursor;
@@ -154,7 +169,7 @@ const engine: DiagramEngine<SequenceIR> = {
           cursor += 10;
           continue;
         }
-        const height = item.kind === 'message' ? measureText(item.label, 13, false, 200).height + (item.from === item.to ? 39 : 23)
+        const height = item.kind === 'message' ? measureText(messageLabel(item.label, ++arrangeIndex), 13, false, 200).height + (item.from === item.to ? 39 : 23)
           : item.kind === 'note' ? measureText(item.text, 13, false, 185).height + 27 : item.kind === 'activation' ? 3 : 36;
         positions.push({ item, y, height, depth });
         cursor += height;
@@ -204,8 +219,10 @@ const engine: DiagramEngine<SequenceIR> = {
       if (item.kind === 'message') {
         const left = x(item.from);
         const right = x(item.to);
-        const mid = y + measureText(item.label, 13, false, 200).height / 2 + 4;
-        const row = mid + measureText(item.label, 13, false, 200).height / 2 + 5;
+        const fullLabel = messageLabel(item.label, ++sequence);
+        const labelH = measureText(fullLabel, 13, false, 200).height;
+        const mid = y + labelH / 2 + 4;
+        const row = mid + labelH / 2 + 5;
         const dash = { 'stroke-dasharray': item.dashed ? '5 4' : undefined };
         if (item.from === item.to) {
           svg.add('path', { d: `M${left} ${row} h44 v19 h-44`, fill: 'none', stroke: color('edge-color'), ...dash });
@@ -214,8 +231,7 @@ const engine: DiagramEngine<SequenceIR> = {
           svg.line({ x: left, y: row }, { x: right, y: row }, dash);
           arrow(svg, { x: right, y: row }, { x: left, y: row }, item.arrow);
         }
-        const number = auto ? `${++sequence}. ` : '';
-        svg.label(number + item.label, left === right ? left + 20 : (left + right) / 2, mid, { size: 13, maxWidth: 200 });
+        svg.label(fullLabel, left === right ? left + 20 : (left + right) / 2, mid, { size: 13, maxWidth: 200 });
       } else if (item.kind === 'note') {
         const coordinates = item.participants.map(x);
         const metrics = measureText(item.text, 13, false, 185);

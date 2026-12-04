@@ -56,10 +56,38 @@ describe('diagram rendering', () => {
     expect(result).toMatchObject({ status: 'error', errorLine: 3 });
   });
 
-  it('detects PlantUML diagram types even after long skinparam headers', () => {
-    const header = Array.from({ length: 20 }, (_, i) => `skinparam rule${i} #fff`).join('\n');
-    const source = `@startuml\n${header}\nparticipant Alice\nAlice -> Bob: hi\n@enduml`;
+  it('detects and renders PlantUML sequence diagrams with multi-line skinparam blocks', async () => {
+    const source = [
+      '@startuml',
+      'title 公文规则引擎 —— 核心业务时序总图',
+      'skinparam backgroundColor #FFFFFF',
+      'skinparam shadowing false',
+      'skinparam sequence {',
+      '  ArrowColor #334155',
+      '  ParticipantBorderColor #991B1B',
+      '}',
+      'autonumber',
+      'actor 核稿用户 as User',
+      'participant "桌面工作台\\n(NiceGUI / Store)" as UI',
+      'database "本地数据存储\\n(SQLite)" as DB',
+      '== 阶段一：校审 ==',
+      'User -> UI : 导入公文',
+      'par 规则引擎',
+      '  UI -> UI : 模板体检',
+      'else AI 核稿',
+      '  UI -> DB : 持久化快照',
+      'end',
+      'opt 划选词句',
+      '  UI --> User : 渲染结果',
+      'end',
+      '@enduml',
+    ].join('\n');
     expect(detectDiagram('plantuml', source)).toEqual({ dialect: 'plantuml', type: 'sequence' });
+    const result = await renderDiagram('plantuml', source, 'light');
+    expect(result.status, result.reason).toBe('ok');
+    expect(result.svg).toContain('核心业务时序总图');
+    expect(result.svg).toContain('阶段一：校审');
+    expect(result.svg).not.toMatch(/NaN|Infinity/);
   });
 });
 
