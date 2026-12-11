@@ -73,7 +73,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(cleanOldBuilds().then(async () => {
     await self.clients.claim();
     // Core navigation remains available offline even before either panel has been opened.
-    const panels = manifest.assets.filter((path) => /^assets\/(?:DraftPane|PreferencesDialog)-/.test(path));
+    const panels = manifest.assets.filter((path) => /^assets\/(?:DraftPane|PreferencesDialog|AlignmentDialog|DetachedPreview)-/.test(path));
     await Promise.allSettled(panels.map((path) => cacheAsset(new URL(path, scope).href)));
   }));
 });

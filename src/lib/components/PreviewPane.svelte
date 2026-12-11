@@ -2,13 +2,16 @@
   import { onMount, untrack } from 'svelte';
   import { FenwickTree } from '../core/fenwick';
   import { LRUCache } from '../core/lru';
-  import { lineAtOffset, offsetAtLine, visibleWindow } from '../core/scroll-sync';
+  import { lineAtViewport, scrollTopForLine, visibleWindow, type PreviewAlign, type SyncAnchor, type TextAlign } from '../core/scroll-sync';
   import type DiagramBlock from './DiagramBlock.svelte';
   import type { DiagramClient } from '../diagrams/client';
   import type { ThemeMode, FootnoteEntry, ParsedBlock } from '../core/protocol';
   import type { Settings } from '../storage/idb';
 
-  let { blocks, notes, prose, diagrams, theme, onScroll, onNavigate }: {
+  let {
+    blocks, notes, prose, diagrams, theme, onScroll, onNavigate,
+    syncAnchor = 'top', previewAlign = 'center', textAlign = 'start',
+  }: {
     blocks: ParsedBlock[];
     notes: Record<string, FootnoteEntry>;
     prose: Settings['prose'];
@@ -16,6 +19,9 @@
     theme: ThemeMode;
     onScroll: (line: number) => void;
     onNavigate: (line: number) => void;
+    syncAnchor?: SyncAnchor;
+    previewAlign?: PreviewAlign;
+    textAlign?: TextAlign;
   } = $props();
 
   let viewport: HTMLDivElement;
@@ -24,7 +30,7 @@
   let viewportHeight = $state(0);
   let revision = $state(0);
   let note = $state<{ note: FootnoteEntry; left: number; top: number }>();
-  let layoutProse: Settings['prose'] | undefined;
+  let layoutKey = '';
   let width = 0;
   let tree = new FenwickTree(0);
   let heights = new Float64Array(0);
@@ -60,8 +66,9 @@
   }
 
   $effect.pre(() => {
-    if (layoutProse !== prose) {
-      layoutProse = prose;
+    const nextLayout = `${prose}:${previewAlign}:${textAlign}`;
+    if (layoutKey !== nextLayout) {
+      layoutKey = nextLayout;
       measured.clear();
     }
     const next = blocks;
@@ -152,6 +159,8 @@
     }
   }
 
+  const viewHeight = () => viewportHeight || viewport.clientHeight;
+
   function scrolled(): void {
     const current = viewport.scrollTop;
     scrollTop = current;
@@ -161,7 +170,7 @@
       return;
     }
     programmaticScrollTop = undefined;
-    if (applied.length) onScroll(lineAtOffset(applied, tree, current));
+    if (applied.length) onScroll(lineAtViewport(applied, tree, current, viewHeight(), syncAnchor));
   }
 
   onMount(() => {
@@ -171,7 +180,7 @@
       if (!entry.contentRect.width) return;
       viewportHeight = entry.contentRect.height;
       if (width && Math.abs(width - entry.contentRect.width) > 1) {
-        const line = lineAtOffset(applied, tree, viewport.scrollTop);
+        const line = lineAtViewport(applied, tree, viewport.scrollTop, entry.contentRect.height, syncAnchor);
         measured.clear();
         rebuild(applied);
         scrollToLine(line);
@@ -196,13 +205,13 @@
     };
   });
 
-  export function scrollToLine(line: number): void {
+  export function scrollToLine(line: number, anchor: SyncAnchor = syncAnchor): void {
     if (!viewport) return;
-    setScrollTop(offsetAtLine(applied, tree, line));
+    setScrollTop(scrollTopForLine(applied, tree, line, viewHeight(), anchor));
   }
 
-  export function getTopLine(): number {
-    return viewport ? lineAtOffset(applied, tree, viewport.scrollTop) : 1;
+  export function getTopLine(anchor: SyncAnchor = syncAnchor): number {
+    return viewport ? lineAtViewport(applied, tree, viewport.scrollTop, viewHeight(), anchor) : 1;
   }
 
   function openDefinition(): void {
@@ -213,7 +222,7 @@
 </script>
 
 <div class="preview-scroll" bind:this={viewport} onscroll={scrolled}>
-  <div class="preview-document" style:height={total + 'px'}>
+  <div class="preview-document" data-preview-align={previewAlign} data-text-align={textAlign} style:height={total + 'px'}>
     <div class="preview-window" style:transform={'translateY(' + offset + 'px)'}>
       {#each visible as block (block.index + ':' + block.hash)}
         <div class="preview-block prose" data-prose={prose} data-kind={block.kind} data-index={block.index} data-hash={block.hash} use:watchBlock>

@@ -6,13 +6,15 @@
     cursorDocEnd, cursorDocStart, deleteCharBackward, deleteCharForward, history, historyKeymap,
     insertNewlineKeepIndent, selectAll, selectDocEnd, selectDocStart,
   } from '@codemirror/commands';
+  import { anchorRatio, type SyncAnchor } from '../core/scroll-sync';
 
-  let { onChange, onScroll, onPosition, onFile, onFeatureError }: {
+  let { onChange, onScroll, onPosition, onFile, onFeatureError, syncAnchor = 'top' }: {
     onChange: (length: number) => void;
     onScroll: (line: number) => void;
     onPosition: (line: number, column: number) => void;
     onFile: (file: File) => void;
     onFeatureError: (message: string) => void;
+    syncAnchor?: SyncAnchor;
   } = $props();
 
   let host: HTMLDivElement;
@@ -80,7 +82,7 @@
     ]),
     EditorView.domEventHandlers({
       focus: configureLanguage,
-      scroll: () => { onScroll(readTopLine()); },
+      scroll: () => { onScroll(readTopLine(syncAnchor)); },
       dragover: (event) => {
         if (!event.dataTransfer?.types.includes('Files')) return false;
         event.preventDefault();
@@ -131,24 +133,32 @@
     onPosition(line.number, position - line.from + 1);
   }
 
-  export function readTopLine(): number {
+  export function readTopLine(anchor: SyncAnchor = syncAnchor): number {
     if (!view) return 1;
-    const offset = Math.max(0, view.scrollDOM.getBoundingClientRect().top - view.documentTop);
+    const scroller = view.scrollDOM;
+    const height = scroller.clientHeight;
+    const maxScroll = Math.max(0, scroller.scrollHeight - height);
+    if (scroller.scrollTop <= 1) return 1;
+    if (maxScroll > 0 && scroller.scrollTop >= maxScroll - 1) return view.state.doc.lines;
+    const topOffset = Math.max(0, scroller.getBoundingClientRect().top - view.documentTop);
+    const offset = topOffset + height * anchorRatio(anchor);
     const block = view.lineBlockAtHeight(offset);
     const line = view.state.doc.lineAt(block.from).number;
     return line + Math.min(.999, Math.max(0, (offset - block.top) / Math.max(1, block.height)));
   }
 
-  export function scrollToLine(value: number, select = false): void {
+  export function scrollToLine(value: number, select = false, anchor: SyncAnchor = syncAnchor): void {
     if (!view) return;
     const number = Math.max(1, Math.min(view.state.doc.lines, Math.floor(value)));
     const line = view.state.doc.line(number);
     if (select) {
-      view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: 'start' }) });
+      const y = anchor === 'center' ? 'center' : anchor === 'bottom' ? 'end' : 'start';
+      view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y }) });
       return;
     }
     const block = view.lineBlockAt(line.from);
-    view.scrollDOM.scrollTop = block.top + view.documentPadding.top + Math.max(0, value - number) * block.height;
+    const lineTop = block.top + view.documentPadding.top + Math.max(0, value - number) * block.height;
+    view.scrollDOM.scrollTop = Math.max(0, lineTop - view.scrollDOM.clientHeight * anchorRatio(anchor));
   }
 
   export function getScrollTop(): number {

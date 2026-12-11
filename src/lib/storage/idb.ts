@@ -1,3 +1,5 @@
+import type { PreviewAlign, SyncAnchor, TextAlign } from '../core/scroll-sync';
+
 export interface Settings {
   theme: 'system' | 'light' | 'dark';
   prose: 'minimal' | 'github' | 'document';
@@ -5,6 +7,11 @@ export interface Settings {
   sidebar: boolean;
   split: number;
   activeDocumentId: string;
+  syncAnchor: SyncAnchor;
+  followCursor: boolean;
+  bidirectionalSync: boolean;
+  previewAlign: PreviewAlign;
+  textAlign: TextAlign;
 }
 
 let connection: Promise<IDBDatabase> | undefined;
@@ -51,31 +58,37 @@ export function openDatabase(): Promise<IDBDatabase> {
   return opening;
 }
 
+const isBool = (v: unknown) => typeof v === 'boolean';
+const oneOf = (values: readonly string[]) => (v: unknown) => typeof v === 'string' && values.includes(v);
+
+const settingChecks: { [K in keyof Settings]: (value: unknown) => boolean } = {
+  theme: oneOf(['system', 'light', 'dark']),
+  prose: oneOf(['minimal', 'github', 'document']),
+  mode: oneOf(['editor', 'split', 'preview']),
+  sidebar: isBool,
+  split: (v) => typeof v === 'number' && v >= 25 && v <= 75,
+  activeDocumentId: (v) => typeof v === 'string',
+  syncAnchor: oneOf(['top', 'center', 'bottom']),
+  followCursor: isBool,
+  bidirectionalSync: isBool,
+  previewAlign: oneOf(['center', 'left', 'wide']),
+  textAlign: oneOf(['start', 'justify', 'center']),
+};
+
 export async function getSettings(): Promise<Partial<Settings>> {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
     const transaction = db.transaction('settings', 'readonly');
     const store = transaction.objectStore('settings');
-    const theme = store.get('theme');
-    const prose = store.get('prose');
-    const mode = store.get('mode');
-    const sidebar = store.get('sidebar');
-    const split = store.get('split');
-    const active = store.get('activeDocumentId');
+    const keys = Object.keys(settingChecks) as Array<keyof Settings>;
+    const requests = keys.map((key) => [key, store.get(key)] as const);
 
     transaction.onabort = () => reject(transaction.error);
     transaction.oncomplete = () => {
       const settings: Partial<Settings> = {};
-      if (theme.result === 'system' || theme.result === 'light' || theme.result === 'dark') {
-        settings.theme = theme.result;
+      for (const [key, req] of requests) {
+        if (settingChecks[key](req.result)) (settings as Record<string, unknown>)[key] = req.result;
       }
-      if (prose.result === 'minimal' || prose.result === 'github' || prose.result === 'document') {
-        settings.prose = prose.result;
-      }
-      if (mode.result === 'editor' || mode.result === 'split' || mode.result === 'preview') settings.mode = mode.result;
-      if (typeof sidebar.result === 'boolean') settings.sidebar = sidebar.result;
-      if (typeof split.result === 'number' && split.result >= 25 && split.result <= 75) settings.split = split.result;
-      if (typeof active.result === 'string') settings.activeDocumentId = active.result;
       resolve(settings);
     };
   });

@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { DocStats } from '../core/protocol';
-  import Button from './ui/Button.svelte';
   let { line, column, stats, cache, message, update }: {
     line: number; column: number; stats: DocStats; cache: string;
     message: string; update: (() => void) | null;
@@ -28,6 +27,6 @@
         {cache}
       </span>
     {/if}
-    {#if update}<Button class="update-button" onclick={update}>发现新版本，点击刷新</Button>{/if}
+    {#if update}<button type="button" class="ui-button update-button" onclick={update}>发现新版本，点击刷新</button>{/if}
   </div>
 </footer>

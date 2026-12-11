@@ -3,11 +3,14 @@
   import { X } from 'lucide-svelte';
   import type { ThemeMode } from '../core/protocol';
   import type { DiagramClient } from '../diagrams/client';
-  import { prepareAllBlocksForExport, type ExportDocument, type ExportFormat, type ExportJob, type ExportOptions } from '../export/export-utils';
+  import {
+    prepareAllBlocksForExport, waitForExportDocument,
+    type ExportFormat, type ExportJob, type ExportOptions, type ExportSnapshotState,
+  } from '../export/export-utils';
   import Button from './ui/Button.svelte';
 
   let { theme, diagrams, snapshot, onClose }: {
-    theme: ThemeMode; diagrams: Pick<DiagramClient, 'render'>; snapshot: (signal: AbortSignal) => Promise<ExportDocument>;
+    theme: ThemeMode; diagrams: Pick<DiagramClient, 'render'>; snapshot: () => ExportSnapshotState;
     onClose: () => void;
   } = $props();
 
@@ -59,7 +62,7 @@
     const options: ExportOptions = { format, theme: format === 'docx' ? 'light' : selectedTheme, dpi, toc, transparent };
     const progress: ExportJob['progress'] = (label, done, total) => { status = { label, done, total }; };
     try {
-      const source = await snapshot(signal);
+      const source = await waitForExportDocument(snapshot, signal);
       const blocks = await prepareAllBlocksForExport(source.blocks, diagrams, options.theme, signal, progress);
       signal.throwIfAborted();
       const exporter = await loaders[options.format]();
