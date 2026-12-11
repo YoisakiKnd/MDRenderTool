@@ -1,9 +1,15 @@
 import type { FenwickTree } from './fenwick';
 
+export type SyncAnchor = 'top' | 'center' | 'bottom';
+export type PreviewAlign = 'center' | 'left' | 'wide';
+export type TextAlign = 'start' | 'justify' | 'center';
+
 export interface SourceRange {
   startLine: number;
   endLine: number;
 }
+
+export const anchorRatio = (anchor: SyncAnchor): number => (anchor === 'center' ? 0.45 : anchor === 'bottom' ? 0.85 : 0);
 
 export function indexAtLine<T extends SourceRange>(blocks: readonly T[], line: number): number {
   let low = 0;
@@ -26,6 +32,19 @@ export function offsetAtLine(blocks: readonly SourceRange[], heights: FenwickTre
   return top + height * Math.max(0, Math.min(progress, 1));
 }
 
+export function scrollTopForLine(
+  blocks: readonly SourceRange[],
+  heights: FenwickTree,
+  line: number,
+  viewportHeight: number,
+  anchor: SyncAnchor = 'top',
+): number {
+  if (!blocks.length) return 0;
+  const target = offsetAtLine(blocks, heights, line) - Math.max(0, viewportHeight) * anchorRatio(anchor);
+  const maxScroll = Math.max(0, heights.totalHeight() - Math.max(0, viewportHeight));
+  return Math.max(0, Math.min(target, maxScroll));
+}
+
 export function lineAtOffset(blocks: readonly SourceRange[], heights: FenwickTree, offset: number): number {
   const index = heights.findIndexByOffset(offset);
   if (index < 0) return 1;
@@ -34,6 +53,21 @@ export function lineAtOffset(blocks: readonly SourceRange[], heights: FenwickTre
   const height = heights.prefixSum(index + 1) - top;
   const progress = Math.max(0, Math.min((offset - top) / Math.max(height, 1), 1));
   return block.startLine + progress * (block.endLine - block.startLine + 1);
+}
+
+export function lineAtViewport(
+  blocks: readonly SourceRange[],
+  heights: FenwickTree,
+  scrollTop: number,
+  viewportHeight: number,
+  anchor: SyncAnchor = 'top',
+): number {
+  if (!blocks.length) return 1;
+  const total = heights.totalHeight();
+  const maxScroll = Math.max(0, total - Math.max(0, viewportHeight));
+  if (scrollTop <= 1) return lineAtOffset(blocks, heights, 0);
+  if (maxScroll > 0 && scrollTop >= maxScroll - 1) return lineAtOffset(blocks, heights, total);
+  return lineAtOffset(blocks, heights, scrollTop + Math.max(0, viewportHeight) * anchorRatio(anchor));
 }
 
 export function visibleWindow(heights: FenwickTree, scrollTop: number, viewportHeight: number): [number, number] {

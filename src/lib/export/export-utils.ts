@@ -43,6 +43,29 @@ export function inlineSvgThemeStyles(svg: string, theme: ThemeMode): string {
   return svg.replace(/^(<svg\b[^>]*>)/, '$1<style>svg{' + variables + '}</style>');
 }
 
+export interface ExportSnapshotState {
+  id?: string;
+  ready: boolean;
+  failed: boolean;
+  doc: ExportDocument;
+}
+
+export async function waitForExportDocument(
+  read: () => ExportSnapshotState,
+  signal: AbortSignal,
+): Promise<ExportDocument> {
+  const id = read().id;
+  const deadline = performance.now() + 20_000;
+  for (;;) {
+    signal.throwIfAborted();
+    const state = read();
+    if (state.id !== id) throw new Error('当前文档已切换。');
+    if (state.failed || performance.now() > deadline) throw new Error('未能取得当前文档的完整渲染结果。');
+    if (state.ready) return state.doc;
+    await new Promise<void>((resolve) => setTimeout(resolve, 30));
+  }
+}
+
 export async function prepareAllBlocksForExport(
   blocks: ParsedBlock[], diagrams: Pick<DiagramClient, 'render'>, theme: ThemeMode, signal: AbortSignal,
   progress: ExportJob['progress'], concurrency = 4,

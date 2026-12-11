@@ -6,8 +6,11 @@
   import StatusBar from './lib/components/StatusBar.svelte';
   import Toolbar from './lib/components/Toolbar.svelte';
   import type ExportDialog from './lib/components/ExportDialog.svelte';
-  import type { ExportDocument } from './lib/export/export-utils';
+  import type { ExportSnapshotState } from './lib/export/export-utils';
+  import type AlignmentDialog from './lib/components/AlignmentDialog.svelte';
   import type PreferencesDialog from './lib/components/PreferencesDialog.svelte';
+  import type { EditablePrefMap } from './lib/core/preview-bridge';
+  import type { PreviewWindowController } from './lib/core/preview-window';
   import type { DiagramClient } from './lib/diagrams/client';
   import { ScrollSync } from './lib/core/scroll-sync';
   import type { DocStats, ParsedBlock, ParseResult, WorkerRequest, WorkerResponse } from './lib/core/protocol';
@@ -15,9 +18,9 @@
     getDocument, listDocuments, putDocument, removeDocument, setSetting,
     type DraftSummary, type LocalDocument, type Settings,
   } from './lib/storage/idb';
-  import { chooseMarkdownFile, markdownFilename, saveMarkdownFile } from './lib/storage/file-io';
-  import { registerServiceWorker } from './lib/storage/sw-register';
   import { WorkspacePreferences, type ViewMode } from './lib/stores/app.svelte';
+
+  const markdownFilename = /\.(?:md|markdown|txt)$/i;
 
   let { settings, systemTheme }: { settings: Partial<Settings>; systemTheme: MediaQueryList } = $props();
   const preferences = new WorkspacePreferences(untrack(() => settings));
@@ -26,6 +29,13 @@
   const sidebarVisible = $derived(preferences.sidebar && !preferences.focus);
   let Preferences = $state<typeof PreferencesDialog>();
   let Exporter = $state<typeof ExportDialog>();
+  let Alignment = $state<typeof AlignmentDialog>();
+  let detached = $state(false);
+  let channelId = '';
+  let previewController: PreviewWindowController | undefined;
+  let previewControllerLoad: Promise<PreviewWindowController> | undefined;
+  let pendingContentSync = false;
+  let suppressCursorSync = false;
 
   let editor: EditorPane;
   let preview: PreviewPane;
@@ -108,13 +118,25 @@
     result = metadata;
     const position = restoring;
     if (position) {
+      pendingContentSync = false;
       void tick().then(() => {
         if (restoring !== position) return;
         scrollSync.reset();
-        scrollSync.accept(preferences.mode === 'preview' ? 'preview' : 'editor');
+        scrollSync.accept(preferences.mode === 'preview' && !detached ? 'preview' : 'editor');
         editor.restoreScrollTop(position.scrollTop);
         preview.scrollToLine(position.previewLine);
         restoring = undefined;
+        if (detached) previewController?.sendFullState();
+      });
+      return;
+    }
+
+    const alignLine = pendingContentSync ? currentAlignLine() : undefined;
+    pendingContentSync = false;
+    if (detached) previewController?.sendDocUpdate(alignLine);
+    else if (alignLine !== undefined && preferences.mode === 'split') {
+      void tick().then(() => {
+        if (!restoring && scrollSync.accept('editor')) preview.scrollToLine(alignLine);
       });
     }
   }
@@ -129,26 +151,46 @@
     }
   }
 
-  function navigate(target: number): void {
+  function currentAlignLine(): number {
+    return preferences.followCursor ? line : editor.readTopLine();
+  }
+
+  function syncPreviewPosition(targetLine: number): void {
+    if (detached) previewController?.sendScroll(targetLine);
+    else if (preferences.mode === 'split' && blocks.length) preview.scrollToLine(targetLine);
+  }
+
+  function syncFromEditor(target: number): void {
     scrollSync.reset();
     scrollSync.accept('editor');
     activeLine = target;
+    syncPreviewPosition(target);
+  }
+
+  function navigate(target: number): void {
+    suppressCursorSync = true;
+    queueMicrotask(() => { suppressCursorSync = false; });
     editor.scrollToLine(target, true);
-    preview.scrollToLine(target);
+    syncFromEditor(target);
   }
 
   function onEditorScroll(target: number): void {
-    if (restoring || preferences.mode === 'preview' || !scrollSync.accept('editor')) return;
+    if (restoring || (!detached && preferences.mode === 'preview') || !scrollSync.accept('editor')) return;
     activeLine = target;
-    if (preferences.mode === 'split' && blocks.length) preview.scrollToLine(target);
+    syncPreviewPosition(target);
     queueSave();
   }
 
   function onPreviewScroll(target: number): void {
-    if (restoring || preferences.mode === 'editor' || !scrollSync.accept('preview')) return;
+    if (restoring || detached || preferences.mode === 'editor' || !scrollSync.accept('preview')) return;
     activeLine = target;
-    if (preferences.mode === 'split') editor.scrollToLine(target);
+    if (preferences.mode === 'split' && preferences.bidirectionalSync) editor.scrollToLine(target);
     queueSave();
+  }
+
+  function alignPreviewNow(): void {
+    syncFromEditor(currentAlignLine());
+    message = '预览已对齐当前编辑位置';
   }
 
   function updateSetting<K extends keyof Settings>(key: K, value: Settings[K]): void {
@@ -156,6 +198,12 @@
   }
 
   function setMode(next: ViewMode): void {
+    if (detached && next !== 'editor') {
+      preferences.mode = next;
+      updateSetting('mode', next);
+      recallDetached();
+      return;
+    }
     if (preferences.mode === next) return;
     const target = preferences.mode === 'preview' ? preview.getTopLine() : editor.readTopLine();
     preferences.mode = next;
@@ -194,45 +242,82 @@
     persistSplit();
   }
 
-  function setTheme(theme: Settings['theme']): void {
-    preferences.theme = theme;
-    updateSetting('theme', theme);
-  }
-  function setProse(prose: Settings['prose']): void {
-    preferences.prose = prose;
-    updateSetting('prose', prose);
+  function setPref<K extends keyof EditablePrefMap>(key: K, value: EditablePrefMap[K]): void {
+    (preferences as unknown as Record<string, unknown>)[key] = value;
+    updateSetting(key, value as Settings[K]);
+    if (detached) previewController?.sendPrefs();
+    if (key === 'syncAnchor' || (key === 'followCursor' && value)) syncPreviewPosition(currentAlignLine());
   }
 
-  async function showPreferences(): Promise<void> {
-    try { Preferences = (await import('./lib/components/PreferencesDialog.svelte')).default; }
-    catch { message = '无法打开排版设置'; }
+  function ensurePreviewController(): Promise<PreviewWindowController> {
+    return previewControllerLoad ??= import('./lib/core/preview-window').then(({ PreviewWindowController }) => {
+      return previewController = new PreviewWindowController({
+        channelId,
+        getState: () => ({
+          docId: active?.id ?? '',
+          docVersion: displayedVersion,
+          title: active?.title ?? 'MDRenderTool',
+          blocks,
+          footnotes: result?.footnotes ?? {},
+          hasMath: result?.hasMath ?? false,
+          theme: dark ? 'dark' : 'light',
+          preferences,
+          targetLine: currentAlignLine(),
+        }),
+        onDetachedChange: (next) => {
+          const wasDetached = detached;
+          detached = next;
+          if (!wasDetached || next || !alive) return;
+          if (preferences.mode === 'editor') setMode('split');
+          else void tick().then(() => { editor.refresh(); preview?.scrollToLine(currentAlignLine()); });
+        },
+        onPreviewScroll: (scrolledLine) => {
+          if (!preferences.bidirectionalSync || restoring || !scrollSync.accept('preview')) return;
+          activeLine = scrolledLine;
+          editor.scrollToLine(scrolledLine);
+          queueSave();
+        },
+        onNavigate: (target) => {
+          navigate(target);
+          window.focus();
+        },
+        onRequestAlign: alignPreviewNow,
+        onUpdatePref: (pref) => setPref(pref.key, pref.value),
+      });
+    }).catch((error: unknown) => { previewControllerLoad = undefined; throw error; });
   }
 
-  async function showExport(): Promise<void> {
-    if (!active) return;
-    try { Exporter = (await import('./lib/components/ExportDialog.svelte')).default; }
-    catch { message = '无法打开导出面板'; }
+  function openOrFocusDetached(): void {
+    if (detached) { previewController?.focus(); return; }
+    channelId ||= crypto.randomUUID();
+    const popup = open(`?view=preview&channel=${channelId}`, `mdrt-${channelId}`, 'popup=yes,width=920,height=840,resizable=yes,scrollbars=yes');
+    if (!popup) { message = '独立预览窗口被浏览器拦截，请允许弹出窗口后重试'; return; }
+    void ensurePreviewController().then((c) => c.attachPopup(popup), () => { popup.close(); message = '无法启动独立预览通信'; });
   }
 
-  async function exportSnapshot(signal: AbortSignal): Promise<ExportDocument> {
-    const id = active?.id;
-    const deadline = performance.now() + 20_000;
-    while (!result || displayedVersion !== nextVersion) {
-      signal.throwIfAborted();
-      if (active?.id !== id || failedVersion === nextVersion || performance.now() > deadline) {
-        throw new Error('未能取得当前文档的完整渲染结果。');
-      }
-      await new Promise<void>((resolve) => setTimeout(resolve, 30));
-    }
-    signal.throwIfAborted();
-    if (active?.id !== id) throw new Error('当前文档已切换。');
+  function recallDetached(): void { previewController?.recall(); }
+  const showMessage = (text: string): void => { message = text; };
+
+  function openDialog<T>(load: () => Promise<{ default: T }>, assign: (component: T) => void): void {
+    void load().then((m) => assign(m.default), () => { message = '无法打开面板'; });
+  }
+  const showAlignment = () => openDialog(() => import('./lib/components/AlignmentDialog.svelte'), (c) => { Alignment = c; });
+  const showPreferences = () => openDialog(() => import('./lib/components/PreferencesDialog.svelte'), (c) => { Preferences = c; });
+  const showExport = () => { if (active) openDialog(() => import('./lib/components/ExportDialog.svelte'), (c) => { Exporter = c; }); };
+
+  function exportSnapshot(): ExportSnapshotState {
     return {
-      title: active?.title ?? 'Markdown',
-      blocks,
-      toc: result.toc,
-      footnotes: result.footnotes,
-      hasMath: result.hasMath,
-      prose: preferences.prose,
+      id: active?.id,
+      ready: Boolean(result && displayedVersion === nextVersion),
+      failed: failedVersion === nextVersion,
+      doc: {
+        title: active?.title ?? 'Markdown',
+        blocks,
+        toc: result?.toc ?? [],
+        footnotes: result?.footnotes ?? {},
+        hasMath: result?.hasMath ?? false,
+        prose: preferences.prose,
+      },
     };
   }
 
@@ -247,6 +332,7 @@
 
   function installDocument(draft: LocalDocument, newDocument = false): void {
     clearTimeout(saveTimer);
+    pendingContentSync = false;
     restoring = { scrollTop: draft.scrollTop, previewLine: draft.previewLine ?? draft.cursorLine };
     active = { id: draft.id, title: draft.title, updatedAt: draft.updatedAt };
     fileHandle = draft.fileHandle;
@@ -283,7 +369,7 @@
     const version = active;
     const record: LocalDocument = {
       ...version, updatedAt: Date.now(), content: editor.getText(), cursorLine: line,
-      scrollTop: restoring?.scrollTop ?? editor.getScrollTop(), previewLine: restoring?.previewLine ?? (preferences.mode === 'editor' ? editor.readTopLine() : preview.getTopLine()),
+      scrollTop: restoring?.scrollTop ?? editor.getScrollTop(), previewLine: restoring?.previewLine ?? (detached || preferences.mode === 'editor' ? editor.readTopLine() : preview.getTopLine()),
       fileHandleName: fileHandle?.name, fileHandle,
     };
     saveChain = saveChain.then(async () => {
@@ -307,6 +393,7 @@
 
   function contentChanged(length: number): void {
     restoring = undefined;
+    pendingContentSync = true;
     schedule(length);
     queueSave(true);
   }
@@ -338,6 +425,7 @@
         active = { ...active, title };
         ++revision;
         dirty = true;
+        previewController?.sendMeta(id, title);
         await flushDraft(true);
       } else {
         const prior = await getDocument(id);
@@ -372,7 +460,6 @@
       const replacement = wasActive ? drafts.find((entry) => entry.id !== id) : undefined;
       const next = replacement ? await getDocument(replacement.id) : undefined;
       if (token !== intent) return;
-      if (wasActive) clearTimeout(saveTimer);
       await removeDocument(id);
       drafts = drafts.filter((entry) => entry.id !== id);
       if (id === active?.id && token === intent) installDocument(next ?? newDraft(), !next);
@@ -381,6 +468,8 @@
       if (id === active?.id && dirty) queueSave();
     }
   }
+
+  const loadFileIO = () => import('./lib/storage/file-io');
 
   async function openFile(file: File, handle?: FileSystemFileHandle): Promise<void> {
     if (!ready) return;
@@ -395,7 +484,7 @@
 
   async function pickFile(): Promise<void> {
     try {
-      const selected = await chooseMarkdownFile();
+      const selected = await (await loadFileIO()).chooseMarkdownFile();
       if (selected) await openFile(selected.file, selected.handle);
     } catch { message = '无法打开文件'; }
   }
@@ -404,7 +493,7 @@
     if (!active) return;
     const id = active.id;
     try {
-      const saved = await saveMarkdownFile(active.title, editor.getText(), fileHandle);
+      const saved = await (await loadFileIO()).saveMarkdownFile(active.title, editor.getText(), fileHandle);
       if (!saved.saved || active?.id !== id) return;
       if (saved.handle) fileHandle = saved.handle;
       if (await flushDraft(true)) message = '已保存 Markdown 文件';
@@ -458,10 +547,14 @@
     const saveOnHide = () => { if (document.visibilityState === 'hidden' && active) void flushDraft(true); };
     systemTheme.addEventListener('change', readSystemTheme);
     document.addEventListener('visibilitychange', saveOnHide);
-    const unregister = registerServiceWorker({
-      onReady: () => { cache = '离线可用'; },
-      onUpdate: (applyUpdate) => { update = () => { void flushDraft(true).then((saved) => { if (saved || !dirty) applyUpdate(); }); }; },
-      onError: () => { cache = '离线缓存不可用'; },
+    let unregister: () => void = () => undefined;
+    void import('./lib/storage/sw-register').then(({ registerServiceWorker }) => {
+      if (!alive) return;
+      unregister = registerServiceWorker({
+        onReady: () => { cache = '离线可用'; },
+        onUpdate: (applyUpdate) => { update = () => { void flushDraft(true).then((saved) => { if (saved || !dirty) applyUpdate(); }); }; },
+        onError: () => { cache = '离线缓存不可用'; },
+      });
     });
     void initialize();
     return () => {
@@ -469,6 +562,7 @@
       unregister();
       clearTimeout(parseTimer);
       clearTimeout(saveTimer);
+      previewController?.destroy();
       diagramClient?.close();
       worker?.terminate();
       worker = undefined;
@@ -480,30 +574,37 @@
 
 <svelte:window onkeydown={shortcuts} />
 <Toolbar mode={preferences.mode} {setMode} sidebar={sidebarVisible} {toggleSidebar} {dark}
-  toggleTheme={() => setTheme(dark ? 'light' : 'dark')} title={active?.title ?? 'MDRenderTool'} {dirty} open={pickFile} save={saveFile}
-  preferences={showPreferences} exportFile={showExport} focus={preferences.focus} toggleFocus={() => { preferences.focus = !preferences.focus; }} />
+  toggleTheme={() => setPref('theme', dark ? 'light' : 'dark')} title={active?.title ?? 'MDRenderTool'} {dirty} open={pickFile} save={saveFile}
+  preferences={showPreferences} exportFile={showExport} focus={preferences.focus} toggleFocus={() => { preferences.focus = !preferences.focus; }}
+  {detached} openDetached={openOrFocusDetached} recallDetached={recallDetached} alignment={showAlignment} alignNow={alignPreviewNow} />
 <div class="workbench" class:has-sidebar={sidebarVisible}>
   {#if sidebarVisible}
     <Sidebar toc={result?.toc ?? []} {activeLine} jump={navigate} {drafts} activeDraft={active?.id}
       unsaved={dirty} {create} {select} {rename} {duplicate} {remove} />
   {/if}
-  <main class="panes" class:split-mode={preferences.mode === 'split'} bind:this={workspace} style:--split={preferences.split + '%'}>
-    <section class="editor-pane" aria-label="编辑器" hidden={preferences.mode === 'preview'}>
-      <EditorPane bind:this={editor} onChange={contentChanged} onScroll={onEditorScroll} onPosition={(nextLine, nextColumn) => {
+  <main class="panes" class:split-mode={!detached && preferences.mode === 'split'} bind:this={workspace} style:--split={preferences.split + '%'}>
+    <section class="editor-pane" aria-label="编辑器" hidden={!detached && preferences.mode === 'preview'}>
+      <EditorPane bind:this={editor} syncAnchor={preferences.syncAnchor} onChange={contentChanged} onScroll={onEditorScroll} onPosition={(nextLine, nextColumn) => {
+        const lineChanged = nextLine !== line;
         line = nextLine;
         column = nextColumn;
+        if (lineChanged && !restoring && !suppressCursorSync && preferences.followCursor && (detached || preferences.mode === 'split')) {
+          activeLine = nextLine;
+          if (scrollSync.accept('editor')) syncPreviewPosition(nextLine);
+        }
         queueSave();
-      }} onFile={openFile} onFeatureError={(error) => { message = error; }} />
+      }} onFile={openFile} onFeatureError={showMessage} />
     </section>
-    {#if preferences.mode === 'split'}
+    {#if !detached && preferences.mode === 'split'}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (Focusable ARIA splitter.) -->
       <div class="split-handle" role="separator" aria-label="调整分栏宽度" aria-orientation="vertical"
         aria-valuemin="25" aria-valuemax="75" aria-valuenow={Math.round(preferences.split)} tabindex="0"
         onpointerdown={dragSplit} onpointermove={moveSplit} onlostpointercapture={persistSplit}
         ondblclick={() => { preferences.split = 50; persistSplit(); }} onkeydown={splitKey}></div>
     {/if}
-    <section class="preview-pane" aria-label="预览" hidden={preferences.mode === 'editor'}>
+    <section class="preview-pane" aria-label="预览" hidden={detached || preferences.mode === 'editor'}>
       <PreviewPane bind:this={preview} {blocks} notes={result?.footnotes ?? {}} prose={preferences.prose}
+        syncAnchor={preferences.syncAnchor} previewAlign={preferences.previewAlign} textAlign={preferences.textAlign}
         {diagrams} theme={dark ? 'dark' : 'light'} onScroll={onPreviewScroll} onNavigate={navigate} />
     </section>
   </main>
@@ -512,7 +613,21 @@
   <StatusBar {line} {column} stats={result?.stats ?? emptyStats} {cache} message={message || savedMessage} {update} />
 {/if}
 {#if Preferences}
-  <Preferences theme={preferences.theme} prose={preferences.prose} onTheme={setTheme} onProse={setProse} onClose={() => { Preferences = undefined; }} />
+  <Preferences theme={preferences.theme} prose={preferences.prose} onTheme={(v) => setPref('theme', v)} onProse={(v) => setPref('prose', v)} onClose={() => { Preferences = undefined; }} />
+{/if}
+
+{#if Alignment}
+  <Alignment
+    {preferences}
+    {detached}
+    onSetPref={setPref}
+    onAlignNow={alignPreviewNow}
+    getDetachedWindow={() => previewController?.windowHandle}
+    onStatus={showMessage}
+    onDetachOrFocus={openOrFocusDetached}
+    onRecall={recallDetached}
+    onClose={() => { Alignment = undefined; }}
+  />
 {/if}
 
 {#if Exporter}
