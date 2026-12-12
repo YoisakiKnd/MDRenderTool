@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium } from 'playwright-core';
+import { chromium, firefox } from 'playwright-core';
 import { preview } from 'vite';
 
 const review = await readFile('tests/fixtures/review.puml', 'utf8');
@@ -11,7 +11,7 @@ const samples = [...welcome.matchAll(/^```(mermaid|plantuml)\n([\s\S]*?)^```/gm)
   .map(([, language, source]) => [language, source]);
 assert.equal(samples.length, 8);
 const path = 'assets/' + (await readdir('dist/assets')).find(file => /^client-[\w-]+\.js$/.test(file));
-const browser = await chromium.launch();
+const browser = await (process.argv.includes('--firefox') ? firefox : chromium).launch();
 const server = await preview({ base: process.env.MDRT_BASE ?? '/', preview: { host: '127.0.0.1', port: 4181, open: false } });
 try {
   const page = await browser.newPage();
@@ -24,6 +24,42 @@ try {
   page.on('console', message => {
     if (message.text().includes('Content Security Policy')) errors.push(message.text().slice(0, 400));
   });
+  if (process.argv.includes('--slow')) {
+    // Simulate a cold, slow connection on the first visit, before SW control.
+    // Cancel one request while the language bundle is loading, then edit.
+    const cold = await browser.newPage({ serviceWorkers: 'block' });
+    let downloads = 0;
+    await cold.route('**/native-plantuml-*.txt', async route => {
+      downloads++;
+      await new Promise(resolve => setTimeout(resolve, 16000));
+      await route.continue();
+    });
+    await cold.route(url, route => route.fulfill({ contentType: 'text/html', body: '<div id="app"></div>' }));
+    await cold.goto(url);
+    const downloading = cold.waitForRequest('**/native-plantuml-*.txt');
+    const task = cold.evaluate(async ({ path, source }) => {
+      const { DiagramClient } = await import(path);
+      const client = new DiagramClient(() => { throw new Error('Unexpected fallback during cold start'); });
+      const first = new AbortController();
+      const input = { source, fenceLang: 'plantuml', detectedType: 'sequence', sourceHash: 'before' };
+      const pending = client.render(input, 'light', first.signal).catch(error => error.name);
+      await new Promise(resolve => window.addEventListener('edit', resolve, { once: true }));
+      first.abort();
+      const result = await client.render({ ...input, source: source.replace('NiceGUI', 'NewContent'), sourceHash: 'after' },
+        'light', new AbortController().signal);
+      client.close();
+      return { previous: await pending, svg: result.svg, reason: result.reason };
+    }, { path: new URL(path, url).href, source: review });
+    await downloading;
+    await cold.evaluate(() => window.dispatchEvent(new Event('edit')));
+    const { previous, svg, reason } = await task;
+    assert.equal(previous, 'AbortError');
+    assert.equal(downloads, 1);
+    assert.ok(svg, reason);
+    assert.match(Buffer.from(svg.split('base64,')[1].split('"')[0], 'base64').toString(), /NewContent/);
+    await cold.close();
+    console.log('Cold load above 15s and cancellation reuse passed.');
+  }
   await page.goto(url);
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
 
@@ -37,7 +73,8 @@ try {
       if (!result?.svg) return result;
       const bytes = Uint8Array.from(atob(result.svg.split('base64,')[1].split('"')[0]), c => c.charCodeAt(0));
       const image = new Image();
-      image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(result.svg);
+      // Draw the inner SVG, just like the single-diagram PNG exporter.
+      image.src = result.svg.split('xlink:href="')[1].split('"')[0];
       await image.decode();
       const canvas = document.createElement('canvas');
       const ctx = canvas.getContext('2d');
@@ -97,7 +134,17 @@ try {
   await page.getByText('2× PNG', { exact: true }).click();
   const file = await pending;
   assert.equal(await file.failure(), null);
-  assert.ok((await readFile(await file.path())).length > 10000);
+  const png = await readFile(await file.path());
+  const colors = await page.evaluate(async encoded => {
+    const image = new Image();
+    image.src = 'data:image/png;base64,' + encoded;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0, 300, 150);
+    return new Set(new Uint32Array(ctx.getImageData(0, 0, 300, 150).data.buffer)).size;
+  }, png.toString('base64'));
+  assert.ok(colors > 5, 'PNG download must contain visible diagram content');
   if (process.argv.includes('--save-preview')) {
     const output = join(await mkdtemp(join(tmpdir(), 'mdrt-diagram-')), 'review.png');
     await file.saveAs(output);

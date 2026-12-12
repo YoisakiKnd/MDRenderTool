@@ -8,47 +8,78 @@ type Channel = {
   close(): void;
 };
 
-function sandbox(language: Language): Channel {
+// Download once per language, independently of any one view's lifetime.
+// On a cold connection the bundle can take much longer than a diagram.
+async function loadFrame(language: Language): Promise<string> {
   const { file, integrity } = frames[language];
+  const url = import.meta.env.BASE_URL + file;
+  const firstVisit = import.meta.env.PROD && !navigator.serviceWorker?.controller;
   const loading = new AbortController();
+  const timeout = setTimeout(() => loading.abort(), 120000);
+  try {
+    const response = await fetch(url, { integrity, signal: loading.signal, mode: 'same-origin', redirect: 'error' });
+    if (!response.ok) throw new Error(`图表引擎下载失败 (HTTP ${response.status})`);
+    // The first page may request a frame before its service worker takes control.
+    if (firstVisit && 'caches' in window) {
+      const copy = response.clone();
+      void caches.open('mdrt-immutable-v1').then(cache => cache.put(url, copy)).catch(() => {});
+    }
+    return await response.text();
+  } catch (error) {
+    if (loading.signal.aborted) throw new Error('图表引擎下载超时');
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function sandbox(language: Language): Promise<Channel> {
+  const html = await loadFrame(language);
   const frame = document.createElement('iframe');
   frame.sandbox.add('allow-scripts');
   frame.setAttribute('aria-hidden', 'true');
   frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:1200px;height:800px;visibility:hidden;pointer-events:none';
   const { port1, port2 } = new MessageChannel();
-  frame.onload = () => frame.contentWindow?.postMessage('init', '*', [port2]);
-  const url = import.meta.env.BASE_URL + file;
-  const firstVisit = import.meta.env.PROD && !navigator.serviceWorker?.controller;
-  const ready = fetch(url, { integrity, signal: loading.signal, mode: 'same-origin', redirect: 'error' })
-    .then(async response => {
-      if (!response.ok) throw new Error('图表引擎加载失败');
-      // The first page can request a frame before its service worker takes control.
-      if (firstVisit && 'caches' in window) {
-        const copy = response.clone();
-        void caches.open('mdrt-immutable-v1').then(cache => cache.put(url, copy)).catch(() => {});
-      }
-      const html = await response.text();
-      loading.signal.throwIfAborted();
-      frame.srcdoc = html;
-      document.body.append(frame);
-    });
+  const close = () => { port1.close(); frame.remove(); };
+
+  // Wait for the actual bridge, not an iframe load event (which may also
+  // fire for about:blank or a document whose script was blocked).
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      window.removeEventListener('message', ready);
+    };
+    const ready = (event: MessageEvent) => {
+      if (event.source !== frame.contentWindow || event.data !== 'mdrt:ready') return;
+      cleanup();
+      frame.contentWindow!.postMessage('mdrt:init', '*', [port2]);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      close();
+      reject(new Error('图表引擎初始化超时，请检查脚本加载和 CSP 配置'));
+    }, 20000);
+    window.addEventListener('message', ready);
+    frame.srcdoc = html;
+    document.body.append(frame);
+  });
   return {
     send(source, dark, receive) {
       port1.onmessage = ({ data }) => receive(data);
-      ready.then(() => port1.postMessage({ source: language === 'plantuml' ? plantSource(source) : source, dark }),
-        error => { if (!loading.signal.aborted) receive({ unavailable: String(error) }); });
+      port1.postMessage({ source: language === 'plantuml' ? plantSource(source) : source, dark });
     },
-    close() { loading.abort(); port1.close(); frame.remove(); },
+    close,
   };
 }
 
-// One serial queue per language. Terminating a busy renderer also discards
-// its reply, so a late response cannot end up in the next diagram's cache.
+// Queue requests by language. A cancelled view may leave a useful download
+// running, but a cancelled draw must not deliver its reply to the next view.
 class Renderer {
   private channel?: Channel;
   private queue = Promise.resolve();
   private idle?: ReturnType<typeof setTimeout>;
-  constructor(private readonly create: () => Channel) {}
+  constructor(private readonly language: Language) {}
 
   private reset() {
     clearTimeout(this.idle);
@@ -57,31 +88,54 @@ class Renderer {
   }
 
   run(source: string, dark: boolean, signal: AbortSignal) {
-    const job = this.queue.then(() => new Promise<Output>((resolve, reject) => {
+    const job = this.queue.then(async (): Promise<Output> => {
       signal.throwIfAborted();
       clearTimeout(this.idle);
-      const done = (output?: Output) => {
-        clearTimeout(timeout);
-        signal.removeEventListener('abort', abort);
-        if (!output || 'unavailable' in output) this.reset();
-        else this.idle = setTimeout(() => this.reset(), 60000);
-        if (output) resolve(output);
-        else reject(signal.reason);
-      };
-      const abort = () => done();
-      const timeout = setTimeout(() => done({ unavailable: '图表渲染超时' }), 15000);
-      signal.addEventListener('abort', abort, { once: true });
       try {
-        this.channel ??= this.create();
-        this.channel.send(source, dark, done);
-      } catch (error) { done({ unavailable: String(error) }); }
-    }));
+        this.channel ??= await sandbox(this.language);
+        signal.throwIfAborted();
+        const output = await this.draw(this.channel, source, dark, signal);
+        if ('unavailable' in output) this.reset();
+        return output;
+      } catch (error) {
+        signal.throwIfAborted();
+        this.reset();
+        return { unavailable: String(error) };
+      } finally {
+        if (this.channel) this.idle = setTimeout(() => this.reset(), 60000);
+      }
+    });
     this.queue = job.then(() => {}, () => {});
     return job;
   }
+
+  private draw(channel: Channel, source: string, dark: boolean, signal: AbortSignal) {
+    return new Promise<Output>((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timeout);
+        signal.removeEventListener('abort', abort);
+      };
+      const abort = () => {
+        cleanup();
+        this.reset();
+        reject(signal.reason);
+      };
+      const timeout = setTimeout(() => {
+        cleanup();
+        resolve({ unavailable: '图表渲染超时' });
+      }, 15000);
+      signal.addEventListener('abort', abort, { once: true });
+      try {
+        channel.send(source, dark, output => { cleanup(); resolve(output); });
+      } catch (error) { cleanup(); reject(error); }
+    });
+  }
 }
 
-const engines: Record<Language, Renderer> = { plantuml: new Renderer(() => sandbox('plantuml')), mermaid: new Renderer(() => sandbox('mermaid')) };
+const engines: Record<Language, Renderer> = {
+  plantuml: new Renderer('plantuml'),
+  mermaid: new Renderer('mermaid'),
+};
 
 // SVG image mode disables scripts, external loads, DOM access and CSS leakage.
 // Never interpolate either upstream engine's markup into the app's innerHTML.

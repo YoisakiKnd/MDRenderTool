@@ -1,7 +1,8 @@
 // Classic script inside an opaque-origin, scripts-only sandbox.
 // Receive a private port once. Diagram text is never part of srcdoc.
-addEventListener('message', (event) => {
-  if (event.source !== parent || !event.ports[0]) return;
+function connect(event) {
+  if (event.source !== parent || event.data !== 'mdrt:init' || !event.ports[0]) return;
+  removeEventListener('message', connect);
   const port = event.ports[0];
   let id = 0;
   port.onmessage = async ({ data: { source, dark } }) => {
@@ -28,4 +29,6 @@ addEventListener('message', (event) => {
       if (globalThis.mermaid) document.body.replaceChildren();
     }
   };
-}, { once: true });
+}
+addEventListener('message', connect);
+parent.postMessage('mdrt:ready', '*');

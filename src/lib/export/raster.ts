@@ -59,10 +59,15 @@ export async function svgToPng(
 ): Promise<Blob> {
   const { width, height } = graphic;
   const scale = Math.min(dpi, 8_000 / width, 8_000 / height, Math.sqrt(24_000_000 / (width * height)) * .995);
+  const background = transparent ? undefined : theme === 'dark' ? '#1d1e20' : '#faf9f6';
+  // Firefox can finish decoding the wrapper before its nested SVG has
+  // painted. Decode the native image directly, still in inert image mode.
+  const native = /<image [^>]*xlink:href="(data:image\/svg\+xml;base64,[A-Za-z0-9+/]+=*)"/.exec(graphic.svg);
+  if (native) return imageToPng(native[1], width * scale, height * scale, signal, background);
   const markup = themedAlready ? graphic.svg : inlineSvgThemeStyles(graphic.svg, theme);
   const url = URL.createObjectURL(new Blob([markup], { type: 'image/svg+xml;charset=utf-8' }));
   try {
-    return await imageToPng(url, width * scale, height * scale, signal, transparent ? undefined : theme === 'dark' ? '#1d1e20' : '#faf9f6');
+    return await imageToPng(url, width * scale, height * scale, signal, background);
   } finally {
     URL.revokeObjectURL(url);
   }
