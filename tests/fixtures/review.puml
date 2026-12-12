@@ -1,0 +1,36 @@
+@startuml 一次校审的完整时序 - 阶段二 & 阶段三
+' 全程只读 · 数据不出本机
+' 实线=请求　虚线=返回　青色虚线=AI 可选支线
+
+skinparam backgroundColor #F7F9FC
+skinparam sequenceMessageAlign center
+skinparam participant {
+  BackgroundColor #E8F0FB
+  BorderColor #B9CDE8
+  FontColor #22304A
+}
+skinparam note {
+  BackgroundColor #FCEDEF
+  BorderColor #D64545
+  FontColor #D64545
+}
+
+actor "用户\n(点·勾·下载)" as U
+participant "前端\nNiceGUI" as F
+participant "接口\nFastAPI 同进程" as API
+participant "服务层\n编排·落库" as SVC
+participant "核心层\nDocumentModel" as CORE
+participant "数据层\nSQLite / YAML" as DB
+participant "智能层\nLM Studio 倒挂" as AI #E6F6F3
+
+== 阶段 2 · 本地白盒规则校审（全程只读） ==
+U -> API : ④ 点开始校对 → POST /api/v1/documents/{id}/check
+API -> DB : ⑤ 编排：取记录 · 判文种 · 读 YAML 规则（覆盖合并 · 去重）
+DB --> F : ⑥ 三引擎并发校审 → 可溯源问题（位置 · 依据 · 建议）+ 落库
+
+== 阶段 3 · AI 多轮交叉验证（可选 · 不进主链） ==
+SVC --> AI #14A896 : ⑦ 只下发正文纯文本 → localhost:1234/v1
+AI -> AI : ⑧ 第 1 轮初检 + 第 2~3 轮交叉复核，过滤误报
+AI --> F #14A896 : ⑨ 回传 AI 建议 → 合并列表，只改字不碰格式
+
+@enduml

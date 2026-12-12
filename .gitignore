@@ -7,3 +7,4 @@ mdrt-stress.md
 .env
 .env.*
 *.local
+/build/generated/

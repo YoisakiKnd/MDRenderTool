@@ -1,8 +1,8 @@
 # MDRenderTool
 
-一款 **100% 纯前端、零外部依赖、极致低内存、支持超大文件** 的网页版双栏实时 Markdown 编辑器与多图表渲染工作台。
+一款 **纯前端、本地渲染、支持超大文件** 的网页版双栏实时 Markdown 编辑器与多图表渲染工作台。
 
-采用 **Svelte 5 + CodeMirror 6 + Web Worker 全离线渲染管线 + 自研按图种拆分微引擎**，彻底告别重型图表包（无 `mermaid` / `@plantuml/core` / `monaco-editor`），首屏核心 JS 压至 **~180 KB (gzip)**，并具备三层本地缓存，支持完全离线打开与秒级复用。
+使用 Svelte 5 和 CodeMirror 6。Markdown 解析运行在 Web Worker 中，Mermaid 和 PlantUML 官方浏览器引擎随站点打包，按语言加载。首屏核心 JS 约 **180 KB (gzip)**。草稿和图表缓存在浏览器本地。
 
 ---
 
@@ -10,10 +10,10 @@
 
 - **双栏实时编辑与大文件虚拟化**
   - CodeMirror 6（B-tree 文本模型 + 原生视口虚拟化）搭配基于 **Fenwick Tree（树状数组）** 的预览区虚拟滚动，支持数万行级文档流畅滚动与 `O(log N)` 双向精确同步滚动。
-  - Markdown 解析、块级内容哈希 Diff、代码词法高亮、LaTeX 公式与图表布局绘制**全部运行在 Web Worker**，主线程零阻塞。
-- **自研按画图类型拆分的 8 大图表微引擎（兼容 Mermaid & PlantUML 常用语法）**
-  - 统一中间表示（IR）+ 共享 **Sugiyama 分层有向图布局核** & **Reingold-Tilford 双向树布局核**，每个图种独立分包（仅 **1.3 ~ 3.2 KB gzip**）按需懒加载：
-    - 时序图（Sequence）、流程图 / 活动图（Flowchart）、类图（Class）、状态图（State）、ER 图（ER）、思维导图（Mindmap）、甘特图（Gantt）、饼图（Pie）
+  - Markdown 解析、块级内容哈希 Diff、代码词法高亮、LaTeX 公式和轻量图表引擎都运行在 Web Worker 中。
+- **Mermaid 与 PlantUML 原生语法**
+  - 使用 `mermaid` 或 `plantuml` 代码围栏。支持时序图、流程图 / 活动图、类图、状态图、ER 图、思维导图、甘特图和饼图。具体语法由锁定版本的浏览器引擎决定。
+  - 两个引擎各自在沙箱 iframe 中测量和绘制。原有 8 个轻量引擎保留，用于简写、项目扩展和官方资源不可用时的回退。
   - 遇到未收录的冷门图表语法时优雅降级提示并展示原始源码；已渲染图表支持全屏滚轮缩放/拖拽查看、复制 SVG 及单图高清 PNG 导出。
 - **完整技术文档排版能力**
   - 支持 GFM 表格与任务列表、**LaTeX 数学公式**（KaTeX 按需懒加载，仅自托管 `woff2` 字体）、自研 15+ 语言超轻代码词法高亮、**脚注**（正文悬浮气泡预览 + 文末脚注区）与可折叠联动 **TOC 大纲**。
@@ -33,9 +33,33 @@
 
 - **零外部第三方请求**：全站无外部 CDN、无 Google Fonts、无外链图床，可通过严格 CSP（`default-src 'self'`）校验。
 - **防 XSS 与注入**：关闭 Markdown 原始 HTML 渲染，严格校验链接协议白名单，屏蔽外链图片与 SVG 图片，KaTeX 锁定 `trust: false` 与宏展开上限，所有 SVG 文本节点与属性严格 XML 转义并过滤非法控制字符。
-- **防 DoS 保护**：单块图表限制最大行数与字符数、大代码块自动跳过高亮、流程图节点/连线设置上限且采用 `O(n)` 线性语句拆分。
+- **防 DoS 保护**：单块图表限制最大行数与字符数、大代码块自动跳过高亮，官方引擎按语言串行绘制。
 
 ---
+
+## 直接使用图表源码
+
+在 Markdown 中粘贴完整代码块。PlantUML 也可用 `puml` 或 `uml` 围栏。图中显示的标题用 `title` 指定。
+
+```plantuml
+@startuml
+title 校审与复核
+skinparam backgroundColor #F7F9FC
+skinparam sequenceMessageAlign center
+skinparam participant {
+  BackgroundColor #E8F0FB
+  BorderColor #B9CDE8
+  FontColor #22304A
+}
+participant "服务层" as SVC
+participant "智能层" as AI #E6F6F3
+SVC -[#14A896]-> AI : 复核
+@enduml
+```
+
+项目也兼容 `SVC --> AI #14A896 : 复核`。在其他 PlantUML 工具中使用时，建议采用上面的箭头内配色。原有的 `@startpie` 使用轻量引擎。
+
+首次使用一种语言时，浏览器从本站加载该引擎（gzip 约为 Mermaid 0.98 MB、PlantUML 2.30 MB）。生产部署在 HTTPS 或 localhost 上，首次成功加载并缓存后可断网绘制新图。浏览器清除缓存或更新引擎后需要重新加载。远程图片、外部包含和交互脚本不可用。详见 [图表引擎说明](docs/DIAGRAM_ENGINE.md)。
 
 ## 快速开始
 
@@ -57,12 +81,15 @@ pnpm dev
 pnpm test                # 运行全部 Vitest 单元测试
 pnpm run check           # svelte-check + TypeScript 严格类型检查
 pnpm run build           # 生产构建（含 chunk 拆包与 SW 清单注入）
+pnpm run test:native     # 构建后用 Chromium 检查实际渲染、PNG 下载、离线重绘
 pnpm run audit:build     # 审计算法/依赖产物体积与分包清单
 pnpm run preview         # 本地预览生产构建与离线 Service Worker
 pnpm run stress 50000 /tmp/mdrt-stress.md 80   # 生成 5 万行 + 80 张图的压测文档
 ```
 
 ---
+
+浏览器测试使用 Playwright Core。如本机尚无对应版本的 Chromium，先执行 `pnpm exec playwright-core install chromium --only-shell`。
 
 ## 快捷键
 
@@ -81,10 +108,12 @@ pnpm run stress 50000 /tmp/mdrt-stress.md 80   # 生成 5 万行 + 80 张图的�
 
 ## 静态部署
 
-执行 `pnpm run build` 后将 `dist/` 目录部署到任意 HTTPS 静态托管服务即可：
+执行 `pnpm run build` 后，将 `dist/` 目录部署到 HTTPS 静态托管服务。
 
-- **Nginx**：参考 [deploy/nginx.conf](deploy/nginx.conf)（已预置 `/assets/` 长期不可变缓存头、严格 CSP、Gzip 与可选 Brotli 注释模板）。
-- **Cloudflare Pages / Netlify**：部署时将 [deploy/_headers](deploy/_headers) 复制到发布根目录即可生效。
+- **Nginx** 使用构建自动生成的 `build/generated/nginx.conf`，按需修改站点根目录。
+- **Cloudflare Pages / Netlify** 直接发布 `dist/`，其中已包含生成的 `_headers`。
+
+引擎脚本通过 CSP 哈希授权。每次构建请同步更新部署配置，避免用 `deploy/` 中的模板覆盖生成文件。自定义 CSP 须保留生成的两个脚本哈希以及 Graphviz 使用的 `wasm-unsafe-eval`。
 
 ---
 

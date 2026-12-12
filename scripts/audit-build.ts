@@ -12,14 +12,18 @@ const files = (await readdir(join(dist, 'assets'))).map((file) => 'assets/' + fi
 assert.deepEqual(files, manifest.assets);
 assert.ok(manifest.shell.includes('index.html'));
 assert.ok(manifest.shell.every((file) => file === 'index.html' || files.includes(file)));
-assert.ok(files.every((file) => /-[\w-]{8}\.[a-z\d]+$/i.test(file)), 'Expected content hashes on assets');
+assert.ok(files.every((file) => /-[\w-]{8}\.[a-z\d]+$/i.test(file) || /^assets\/native-(mermaid|plantuml)-[a-f0-9]{16}\.txt$/.test(file)), 'Expected content hashes on assets');
 assert.ok(!files.some((file) => /\.(?:ttf|woff|otf|eot)$/i.test(file)), 'Only WOFF2 fonts are emitted');
 
 for (const name of ['sequence', 'flowchart', 'class', 'state', 'er', 'mindmap', 'gantt', 'pie']) {
   const chunks = files.filter((file) => new RegExp(`^assets/diagram-${name}-[\\w-]+\\.js$`).test(file));
   assert.equal(chunks.length, 1, `Expected one chunk for ${name}`);
 }
-const lazy = /\/(?:diagram-|vendor-(?:katex|docx)|export-|editor-(?:markdown|search|syntax)|KaTeX_)/;
+for (const language of ['mermaid', 'plantuml']) {
+  const frames = files.filter(file => file.startsWith('assets/native-' + language + '-'));
+  assert.equal(frames.length, 1);
+}
+const lazy = /\/(?:native-|diagram-|vendor-(?:katex|docx)|export-|editor-(?:markdown|search|syntax)|KaTeX_)/;
 assert.ok(!manifest.shell.some((file) => lazy.test(file)), 'App Shell unexpectedly precaches a lazy chunk');
 for (const format of ['html', 'pdf', 'png', 'docx']) {
   assert.ok(files.some((file) => file.startsWith(`assets/export-${format}-`)));

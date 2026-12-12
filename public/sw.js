@@ -72,9 +72,9 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(cleanOldBuilds().then(async () => {
     await self.clients.claim();
-    // Core navigation remains available offline even before either panel has been opened.
-    const panels = manifest.assets.filter((path) => /^assets\/(?:DraftPane|PreferencesDialog|AlignmentDialog|DetachedPreview)-/.test(path));
-    await Promise.allSettled(panels.map((path) => cacheAsset(new URL(path, scope).href)));
+    // Warm small UI modules that can be requested before the first page is controlled.
+    const support = manifest.assets.filter((path) => /^assets\/(?:DraftPane|PreferencesDialog|AlignmentDialog|DetachedPreview|client|DiagramBlock|detector|escaped-diagram)-/.test(path));
+    await Promise.allSettled(support.map((path) => cacheAsset(new URL(path, scope).href)));
   }));
 });
 

@@ -133,7 +133,11 @@ export class MarkdownParser {
   async parse(text: string, docVersion: number, baseVersion?: number): Promise<ParseResult> {
     const started = performance.now();
     const env: Env = {};
-    const normalized = text.replace(/\r\n?/g, '\n');
+    let normalized = text.replace(/\r\n?/g, '\n');
+    if (normalized.includes('\\`\\`\\`')) {
+      const recovery = await import('./escaped-diagram').catch(() => undefined);
+      if (recovery) normalized = recovery.recoverDiagram(normalized);
+    }
     const lines = normalized.split('\n');
     const tokens = this.md.parse(normalized, env);
     const groups = tokenizeBlocks(tokens);

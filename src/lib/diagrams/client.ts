@@ -1,3 +1,6 @@
+import frames from 'virtual:diagram-frames';
+import { languageOf, type Language } from './native/source';
+import { renderNative } from './native/render';
 import { LRUCache } from '../core/lru';
 import type { DiagramReply, DiagramSource, ThemeMode, WorkerRequest } from '../core/protocol';
 import { getDiagram, setDiagram } from '../storage/diagram-idb';
@@ -27,14 +30,22 @@ export class DiagramClient {
 
   render(source: DiagramSource, theme: ThemeMode, signal: AbortSignal): Promise<Answer> {
     signal.throwIfAborted();
-    const version = source.detectedType === 'gantt' ? '1-' + new Date().toISOString().slice(0, 10) : '1';
-    const key = `${version}:${source.detectedType}:${theme}:${source.sourceHash}`;
+    if (source.source.length > 120000 || source.source.split('\n', 1201).length > 1200) {
+      return Promise.resolve({ status: 'error', reason: '图表超过 1,200 行或 120,000 字符。', renderMs: 0 });
+    }
+    if (/^\s*!(?:include\w*|import)\b/im.test(source.source)) {
+      return Promise.resolve({ status: 'unsupported', reason: 'PlantUML 外部包含指令不可用。', renderMs: 0 });
+    }
+    const language = languageOf(source);
+    const version = language ? frames[language].file : 'local-1';
+    const date = source.detectedType === 'gantt' ? new Date().toISOString().slice(0, 10) : '';
+    const key = `${version}:${source.fenceLang}:${date}:${source.detectedType}:${theme}:${source.sourceHash}`;
     const memory = this.memory.get(key);
     if (memory) return Promise.resolve(memory);
     let existing = this.inflight.get(key);
     if (!existing) {
       const controller = new AbortController();
-      const pending = this.renderViaStorage(source, theme, key, controller.signal);
+      const pending = this.renderViaStorage(source, theme, key, controller.signal, language);
       const created = { promise: pending, controller, clients: 0 };
       this.inflight.set(key, created);
       const release = () => { if (this.inflight.get(key) === created) this.inflight.delete(key); };
@@ -68,19 +79,35 @@ export class DiagramClient {
     });
   }
 
-  private async renderViaStorage(source: DiagramSource, theme: ThemeMode, key: string, signal: AbortSignal): Promise<Answer> {
+  private async renderViaStorage(source: DiagramSource, theme: ThemeMode, key: string, signal: AbortSignal, language?: Language): Promise<Answer> {
     const started = performance.now();
+    const diagramType = source.detectedType === 'unsupported' ? language ?? source.fenceLang : source.detectedType;
     const cached = await getDiagram(key).catch(() => undefined);
     signal.throwIfAborted();
     if (cached) {
       const { svg, width, height, byteSize } = cached;
-      const reply: Answer = { status: 'ok', diagramType: source.detectedType, svg, width, height, renderMs: performance.now() - started };
+      const reply: Answer = { status: 'ok', diagramType, svg, width, height, renderMs: performance.now() - started };
       this.memory.set(key, reply, byteSize);
       return reply;
     }
 
+    const native = language && await renderNative(language, source.source, theme, signal);
+    signal.throwIfAborted();
+    const reply: Answer = native
+      ? { ...native, diagramType, renderMs: performance.now() - started }
+      : await this.workerRender(source, theme, signal);
+    // A transient offline fallback must never replace the native result.
+    if ((!language || native) && reply.status === 'ok' && reply.svg && reply.width && reply.height) {
+      const graphic = { svg: reply.svg, width: reply.width, height: reply.height, byteSize: encoder.encode(reply.svg).byteLength, lastAccessedAt: Date.now() };
+      this.memory.set(key, reply, graphic.byteSize);
+      void setDiagram(key, graphic).catch(() => undefined);
+    }
+    return reply;
+  }
+
+  private workerRender(source: DiagramSource, theme: ThemeMode, signal: AbortSignal): Promise<Answer> {
     const requestId = String(++this.nextId);
-    const reply = await new Promise<DiagramReply>((resolve, reject) => {
+    return new Promise<DiagramReply>((resolve, reject) => {
       const done = () => {
         this.jobs.delete(requestId);
         signal.removeEventListener('abort', abort);
@@ -98,12 +125,5 @@ export class DiagramClient {
       try { this.send({ type: 'RENDER_DIAGRAM', requestId, ...source, themeMode: theme }); }
       catch (error) { this.jobs.get(requestId)?.reject(error); }
     });
-
-    if (reply.status === 'ok' && reply.svg && reply.width && reply.height) {
-      const graphic = { svg: reply.svg, width: reply.width, height: reply.height, byteSize: encoder.encode(reply.svg).byteLength, lastAccessedAt: Date.now() };
-      this.memory.set(key, reply, graphic.byteSize);
-      void setDiagram(key, graphic).catch(() => undefined);
-    }
-    return reply;
   }
 }

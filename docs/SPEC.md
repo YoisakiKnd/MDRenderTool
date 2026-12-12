@@ -10,7 +10,7 @@
 
 核心特性：
 - **双栏实时编辑 + 预览**：CodeMirror 6 编辑器 + 自研虚拟滚动预览区 + 精确双向同步滚动。
-- **按画图类型拆分的自研微引擎**：兼容 **Mermaid** 与 **PlantUML** 常用语法，通过「方言解析 → 统一 IR → 按图种独立微引擎（Web Worker 内计算布局并输出 SVG）」架构，首批支持 **8 种高频图表**（时序、流程、类、状态、ER、思维导图、甘特、饼图），冷门/未覆盖语法优雅降级提示。
+- **本地图表渲染**：Mermaid 和 PlantUML 代码块优先使用本站打包的官方浏览器引擎。保留 8 种轻量图表微引擎，具体路由见 [DIAGRAM_ENGINE.md](DIAGRAM_ENGINE.md)。
 - **全能技术文档排版**：GFM、LaTeX 数学公式（KaTeX）、自研超轻代码高亮、脚注（正文悬浮预览 + 文末列表）、可折叠目录大纲（TOC）。
 - **四大导出能力**：HTML（单文件自包含）、PDF（原生矢量打印）、PNG（单图高清 + 长图防 Canvas 溢出自动切片）、DOCX（按需懒加载原生 Word 文档）。
 - **超大文件支持**：面向万行级 / 多 MB 级文档设计，采用 Web Worker 全离线计算 + 块级增量 Diff + 虚拟列表挂载 + 有界 LRU 缓存。
@@ -24,13 +24,13 @@
    - 禁止任何外部 CDN（禁止 jsDelivr、unpkg、cdnjs、Google Fonts、公共 kroki.io / plantuml.com）。
    - 所有 JS、CSS、WASM、图标、字体（正文/等宽/KaTeX `woff2`）**必须 100% 自托管打包在构建产物中**。
    - 生产环境必须可通过严格 CSP 校验：
-     `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self';`
+     使用构建生成的 `dist/_headers` 或 `build/generated/nginx.conf`。脚本仅允许本站脚本、构建计算的官方渲染脚本哈希和 Graphviz 所需的 `wasm-unsafe-eval`。
 2. **禁止引入重型巨无霸依赖**：
-   - **禁止**引入 `mermaid`、`@plantuml/core`、`monaco-editor`、`mathjax`、`shiki`（含 `onig.wasm`）、`html2canvas`、`jspdf`、`d3`、`cytoscape`、`elkjs`。
+   - 允许 `mermaid`、`@plantuml/core` 及其传递依赖，仅限按需加载的官方渲染资源。**禁止**直接引入 `monaco-editor`、`mathjax`、`shiki`（含 `onig.wasm`）、`html2canvas`、`jspdf`、`d3`、`cytoscape`、`elkjs`。
    - 任何新增 npm 依赖必须符合“实在没必要自己写且足够轻”的原则。
 3. **主线程零阻塞原则**：
-   - Markdown 解析、块切分、内容哈希、TOC/脚注提取、代码词法高亮、**8 种图表的解析/布局/SVG 生成** 全部运行在 **Web Worker** 中。
-   - UI 主线程仅负责编辑器交互、虚拟列表 DOM 挂载与滚动同步。
+   - Markdown 解析、块切分、内容哈希、TOC/脚注提取、代码词法高亮、**8 种轻量图表引擎** 运行在 **Web Worker** 中。官方图表引擎依赖 DOM，在独立的沙箱 iframe 中运行，按语言排队，空闲时释放。
+   - 主页面负责编辑器交互、虚拟列表、滚动同步及图表任务调度和输出封装。
 4. **严格按需懒加载（Code Splitting）**：
    - 首屏初始化绝不加载未使用的图表微引擎、KaTeX、以及任何导出模块（HTML/PNG/DOCX）。
    - 仅当文档实际包含某类图表/数学公式、或用户点击导出时，才动态 `import()` 对应 chunk。
