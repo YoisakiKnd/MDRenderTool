@@ -73,7 +73,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(cleanOldBuilds().then(async () => {
     await self.clients.claim();
     // Warm small UI modules that can be requested before the first page is controlled.
-    const support = manifest.assets.filter((path) => /^assets\/(?:DraftPane|PreferencesDialog|AlignmentDialog|DetachedPreview|client|DiagramBlock|detector|escaped-diagram)-/.test(path));
+    const support = manifest.assets.filter((path) => /^assets\/(?:DraftPane|PreferencesDialog|AlignmentDialog|DetachedPreview|sw-register|Button|plus|x|preview-bridge|window-placement|client|DiagramBlock|detector|escaped-diagram)-/.test(path));
     await Promise.allSettled(support.map((path) => cacheAsset(new URL(path, scope).href)));
   }));
 });

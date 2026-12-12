@@ -16,6 +16,7 @@ export function manualChunks(id: string): string | undefined {
     if (path.includes('/node_modules/docx/')) return 'vendor-docx';
   }
 
+  if (path.endsWith('/src/lib/worker/render-katex.ts')) return 'vendor-katex';
   const diagramType = diagramTypes.exec(path)?.[1];
   if (diagramType) return `diagram-${diagramType}`;
   if (path.endsWith('/src/lib/diagrams/layouts/sugiyama.ts')) return 'diagram-layout-dag';

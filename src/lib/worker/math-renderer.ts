@@ -44,22 +44,3 @@ export function installMathRules(md: MarkdownIt): void {
   md.renderer.rules.math_inline = (tokens, index) => String(tokens[index].meta?.mathHtml ?? escapeMarkup(tokens[index].content));
   md.renderer.rules.math_block = (tokens, index) => String(tokens[index].meta?.mathHtml ?? escapeMarkup(tokens[index].content));
 }
-
-export async function loadMathRenderer(): Promise<(source: string, displayMode: boolean) => string> {
-  const { default: katex } = await import('katex');
-  return (source, displayMode) => {
-    if (source.length > 16_384) return `<code>${escapeMarkup(source)}</code>`;
-    try {
-      return katex.renderToString(source, {
-        displayMode,
-        maxExpand: 250,
-        maxSize: 32,
-        strict: 'ignore',
-        throwOnError: false,
-        trust: false,
-      });
-    } catch {
-      return `<code>${escapeMarkup(source)}</code>`;
-    }
-  };
-}

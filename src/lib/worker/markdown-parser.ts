@@ -6,7 +6,9 @@ import { LRUCache } from '../core/lru';
 import type { BlockKind, FootnoteEntry, HeadingLevel, ParsedBlock, ParseResult, TocItem } from '../core/protocol';
 import type { detectDiagram } from '../diagrams/detector';
 import type { highlightCode } from './highlighter';
-import { installMathRules, loadMathRenderer } from './math-renderer';
+import { installMathRules } from './math-renderer';
+
+const loadMathRenderer = () => import('./render-katex').then(module => module.renderKatex);
 
 const diagramLanguages = new Set(['mermaid', 'plantuml', 'puml', 'uml', 'sequence', 'flowchart', 'mindmap', 'gantt', 'pie', 'er', 'class', 'state']);
 const mathLanguages = new Set(['math', 'latex', 'tex']);
